@@ -28,7 +28,7 @@
   "name": "U.S. Stoneworks",
   "description": "Residential and commercial masonry contractor specializing in retaining walls, stone veneer, patios, fireplaces, and masonry repair.",
   "url": "https://us-stoneworks.github.io/us-stoneworks",
-  "telephone": "+1-657-729-5123",
+  "telephone": "+1-949-419-7815",
   "priceRange": "$$",
   "areaServed": "Los Angeles, ",
   "address": { "@type": "PostalAddress", "addressLocality": "Your City", "addressRegion": "Your State", "addressCountry": "US" },
@@ -387,7 +387,7 @@
         <li><a href="#contact">Contact</a></li>
       </ul>
       <div class="navcta">
-        <span class="phone mono">(657) 729-5123</span>
+        <span class="phone mono">(949) 419-7815</span>
         <a class="btn btn-primary" href="#booking">Book an Estimate</a>
       </div>
     </nav>
@@ -602,7 +602,7 @@
         </div>
         <div class="block">
           <h4>Direct</h4>
-          <p class="mono">(657) 729-5123</p>
+          <p class="mono">(949) 419-7815</p>
         </div>
       </div>
     </div>
@@ -648,7 +648,7 @@
       <div>
         <h4>Contact</h4>
         <ul class="foot-links">
-          <li class="mono">(657) 729-5123</li>
+          <li class="mono">(949) 419-7815</li>
           <li>Serving Los Angeles, Orange County, Riverside, San Diego</li>
         </ul>
       </div>
@@ -671,21 +671,47 @@
   const state = { service:null, date:null, time:null, monthOffset:0 };
 
   // ---------- Google Sheets logging (optional) ----------
-  // Paste the /exec URL from your deployed Apps Script web app here to log
-  // every booking as a new row in a Google Sheet. Leave blank to disable.
-  // See google-apps-script-backend.gs (provided alongside this file) for the
-  // matching server-side script and deployment steps.
-  const GOOGLE_SHEET_ENDPOINT = "";
+  // Paste the /exec URL of your booking script here (see booking-backend.gs).
+  // Until then, the site will not claim that anything was booked or sent.
+  const BOOKING_ENDPOINT = "https://script.google.com/macros/s/AKfycbyY7UxpCxhWWdLDsIqCmwmMUgXvHOZiSw5-29texH8zqWWt5hI-6928l56TA3oiD0DYuw/exec";
+  const BUSINESS_PHONE = "(949) 419-7815";
+  const BUSINESS_TZ = "America/Los_Angeles";
 
-  function logBookingToSheet(payload){
-    if(!GOOGLE_SHEET_ENDPOINT) return;
-    fetch(GOOGLE_SHEET_ENDPOINT, {
+  let takenSlots = new Set();      // "YYYY-MM-DD|hour"
+  let availabilityState = BOOKING_ENDPOINT ? 'loading' : 'off';
+
+  function loadAvailability(){
+    if(!BOOKING_ENDPOINT) return Promise.resolve();
+    return fetch(BOOKING_ENDPOINT + '?action=availability&t=' + Date.now())
+      .then(r => r.json())
+      .then(d => {
+        if(!Array.isArray(d.taken)) throw new Error('bad response');
+        takenSlots = new Set(d.taken);
+        availabilityState = 'ready';
+      })
+      .catch(()=>{ availabilityState = 'error'; });
+  }
+
+  // A plain-text body avoids a CORS preflight, which Apps Script cannot answer.
+  function sendToBackend(payload){
+    if(!BOOKING_ENDPOINT) return Promise.reject(new Error('not connected'));
+    return fetch(BOOKING_ENDPOINT, {
       method: "POST",
-      mode: "no-cors", // Apps Script web apps don't return CORS headers by default;
-                        // no-cors lets the write through even though we can't read the response.
-      headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify(payload)
-    }).catch(()=>{ /* fails silently so a network hiccup never blocks the on-screen confirmation */ });
+    }).then(r => r.json());
+  }
+
+  function showFormError(button, text){
+    let note = button.parentNode.parentNode.querySelector('.send-error');
+    if(!note){
+      note = document.createElement('p');
+      note.className = 'send-error';
+      note.setAttribute('role','alert');
+      note.style.cssText = 'color:var(--focus);margin-top:14px;';
+      button.parentNode.after(note);
+    }
+    note.textContent = text;
   }
 
   const serviceGrid = document.getElementById('serviceGrid');
@@ -720,24 +746,30 @@
   const slotsHeading = document.getElementById('slotsHeading');
   const monthNames = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 
-  const today = new Date();
-  today.setHours(0,0,0,0);
+  // "Today" and the current hour are the business's, not the visitor's.
+  function businessNow(){
+    const p = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: BUSINESS_TZ, year:'numeric', month:'2-digit',
+      day:'2-digit', hour:'2-digit', hourCycle:'h23' })
+      .formatToParts(new Date()).forEach(x => p[x.type] = x.value);
+    return { date: new Date(+p.year, +p.month - 1, +p.day), hour: +p.hour };
+  }
+  const today = businessNow().date;
 
-  function hashDate(d){
-    const s = d.toISOString().slice(0,10);
-    let h = 0;
-    for(let i=0;i<s.length;i++){ h = (h*31 + s.charCodeAt(i)) >>> 0; }
-    return h;
+  function dateKey(d){
+    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
   }
 
   function slotsForDate(d){
-    const hours = [8,9,10,11,12,13,14,15];
-    const h = hashDate(d);
-    return hours.map((hr,i)=>{
-      const booked = ((h >> i) & 1) === 1 && i !== 0;
-      const label = (hr % 12 === 0 ? 12 : hr % 12) + ':00 ' + (hr < 12 ? 'AM' : 'PM');
-      return { hour:hr, label, booked };
-    });
+    const now = businessNow();
+    const isToday = d.getTime() === now.date.getTime();
+    return [8,9,10,11,12,13,14,15]
+      .filter(hr => !isToday || hr > now.hour)
+      .map(hr => ({
+        hour: hr,
+        label: (hr % 12 === 0 ? 12 : hr % 12) + ':00 ' + (hr < 12 ? 'AM' : 'PM'),
+        booked: takenSlots.has(dateKey(d) + '|' + hr)
+      }));
   }
 
   function renderCalendar(){
@@ -779,13 +811,29 @@
     cell.classList.add('selected');
     const label = date.toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' });
     slotsHeading.textContent = label;
-    const slots = slotsForDate(date);
+    renderSlots();
+  }
+
+  function renderSlots(){
+    document.getElementById('toStep3').disabled = true;
+    state.time = null; state.hour = null;
+    if(!state.date) return;
+    if(availabilityState === 'loading' || availabilityState === 'error'){
+      slotList.innerHTML = '<p class="empty-hint">' + (availabilityState === 'loading'
+        ? 'Checking open times…'
+        : 'We could not load open times. Please call ' + BUSINESS_PHONE + '.') + '</p>';
+      return;
+    }
+    const slots = slotsForDate(state.date);
+    if(!slots.length){
+      slotList.innerHTML = '<p class="empty-hint">No times left today. Please choose another day.</p>';
+      return;
+    }
     slotList.innerHTML = slots.map(s => `
-      <div class="slot ${s.booked ? 'booked' : 'available'}" data-hour="${s.hour}">
+      <div class="slot ${s.booked ? 'booked' : 'available'}" data-hour="${s.hour}" tabindex="${s.booked ? -1 : 0}" role="button">
         <span class="mono">${s.label}</span>
         <span class="status">${s.booked ? 'Booked' : 'Open'}</span>
       </div>`).join('');
-    document.getElementById('toStep3').disabled = true;
   }
 
   slotList.addEventListener('click', e=>{
@@ -794,11 +842,18 @@
     document.querySelectorAll('.slot.selected').forEach(el=>el.classList.remove('selected'));
     slot.classList.add('selected');
     state.time = slot.querySelector('.mono').textContent;
+    state.hour = Number(slot.dataset.hour);
     document.getElementById('toStep3').disabled = false;
   });
 
   document.getElementById('prevMonth').addEventListener('click', ()=>{ if(state.monthOffset>0){ state.monthOffset--; renderCalendar(); }});
   document.getElementById('nextMonth').addEventListener('click', ()=>{ if(state.monthOffset<2){ state.monthOffset++; renderCalendar(); }});
+
+  slotList.addEventListener('keydown', e=>{
+    if((e.key === 'Enter' || e.key === ' ') && e.target.matches('.slot.available')){
+      e.preventDefault(); e.target.click();
+    }
+  });
 
   // ---------- Step navigation ----------
   function goToStep(n){
@@ -813,7 +868,7 @@
       l.classList.toggle('on', Number(l.dataset.label) <= n);
     });
     document.getElementById('booking').scrollIntoView({behavior:'smooth', block:'start'});
-    if(n===2) renderCalendar();
+    if(n===2){ renderCalendar(); renderSlots(); loadAvailability().then(renderSlots); }
   }
 
   document.getElementById('toStep3').addEventListener('click', ()=> goToStep(3));
@@ -831,7 +886,6 @@
     const address = document.getElementById('address').value.trim();
 
     const ref = 'USW-' + Math.floor(100000 + Math.random()*899999);
-    document.getElementById('refNumber').textContent = ref;
 
     const dateLabel = state.date.toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric', year:'numeric' });
     document.getElementById('summaryCard').innerHTML = `
@@ -845,8 +899,9 @@
       <div class="row"><span>Site Address</span><span>${address}</span></div>
     `;
 
-    logBookingToSheet({
+    const payload = {
       reference: ref,
+      slot: dateKey(state.date) + '|' + state.hour,
       service: state.service.name,
       category: state.service.category,
       date: dateLabel,
@@ -857,11 +912,28 @@
       phone: phone,
       email: email,
       address: address,
-      notes: document.getElementById('notes').value.trim(),
-      submittedAt: new Date().toISOString()
-    });
+      notes: document.getElementById('notes').value.trim()
+    };
 
-    goToStep(4);
+    const button = document.getElementById('toStep4');
+    button.disabled = true;
+    showFormError(button, '');
+    sendToBackend(payload).then(res => {
+      if(res.status === 'ok'){
+        takenSlots.add(payload.slot);
+        document.getElementById('refNumber').textContent = ref;
+        goToStep(4);
+      } else if(res.status === 'taken'){
+        goToStep(2);
+        showFormError(document.getElementById('toStep3'), 'Someone just booked that time. Please choose another.');
+      } else {
+        throw new Error(res.status);
+      }
+    }).catch(()=>{
+      showFormError(button, BOOKING_ENDPOINT
+        ? 'We could not confirm your request. Please call ' + BUSINESS_PHONE + ' before trying again.'
+        : 'Online booking is not connected yet, so nothing was sent. Please call ' + BUSINESS_PHONE + '.');
+    }).finally(()=>{ button.disabled = false; });
   });
 
   document.getElementById('bookAnother').addEventListener('click', (e)=>{
@@ -885,17 +957,23 @@
       firstName: document.getElementById('qc-fname').value.trim(),
       lastName: document.getElementById('qc-lname').value.trim(),
       contact: document.getElementById('qc-contact').value.trim(),
-      notes: document.getElementById('qc-project').value.trim(),
-      submittedAt: new Date().toISOString()
+      notes: document.getElementById('qc-project').value.trim()
     };
-    logBookingToSheet(payload);
-
-    quickForm.reset();
-    quickForm.style.display = 'none';
-    document.getElementById('contactThanks').classList.add('show');
+    const button = quickForm.querySelector('button[type="submit"]');
+    button.disabled = true;
+    showFormError(button, '');
+    sendToBackend(payload).then(res => {
+      if(res.status !== 'ok') throw new Error(res.status);
+      quickForm.reset();
+      quickForm.style.display = 'none';
+      document.getElementById('contactThanks').classList.add('show');
+    }).catch(()=>{
+      showFormError(button, 'Your message was not sent. Please call ' + BUSINESS_PHONE + '.');
+    }).finally(()=>{ button.disabled = false; });
   });
 
   renderCalendar();
+  loadAvailability().then(renderSlots);
 })();
 </script>
 </body>
